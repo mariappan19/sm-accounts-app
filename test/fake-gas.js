@@ -18,6 +18,8 @@ class FakeSheet {
     return 0;
   }
   getRange(row, col, nr = 1, nc = 1) { return new FakeRange(this, row, col, nr, nc); }
+  setFrozenRows() { return this; }
+  setColumnWidth() { return this; }
   getDataRange() { return this.getRange(1, 1, Math.max(this.getLastRow(), 1), this.grid[0].length); }
   display(r, c) { const v = this.grid[r][c]; return this.fmt ? this.fmt(r, c, v) : (v instanceof Date ? iso(v) : String(v)); }
 }
@@ -31,6 +33,11 @@ class FakeRange {
   }
   map(fn) { const out = []; for (let i = 0; i < this.nr; i++) { const r = []; for (let j = 0; j < this.nc; j++) r.push(fn(this.row - 1 + i, this.col - 1 + j)); out.push(r); } return out; }
   getValues() { return this.map((r, c) => this.sh.grid[r][c]); }
+  getValue() { return this.getValues()[0][0]; }
+  getDisplayValue() { return this.getDisplayValues()[0][0]; }
+  setFontWeight() { return this; }
+  setBackground() { return this; }
+  setFontColor() { return this; }
   getDisplayValues() { return this.map((r, c) => this.sh.display(r, c)); }
   setValue(v) { this.setValues([[v]]); return this; }
   setValues(vals) {
@@ -116,7 +123,7 @@ function makeEnv(opts = {}) {
   const lists = {
     5: ['Type', 'Income', 'Expense', 'Card Payment', 'Reimbursement'],
     6: ['Department', 'Operations', 'IT & Software', 'Admin & Office', 'Marketing & Training', 'General'],
-    7: ['Category', 'Office Equipment & Accessories', 'Bills & Utilities', 'Food & Refreshments', 'Software & Subscriptions', 'Training & Sessions', 'Capital / Family Support', 'Miscellaneous Expense'],
+    7: ['Category', 'Office Equipment & Accessories', 'Bills & Utilities', 'Staff Welfare & Clothing', 'Pantry & Groceries', 'Food & Refreshments', 'Software & Subscriptions', 'Training & Sessions', 'Travel & Conveyance', 'Capital / Family Support', 'Miscellaneous Expense'],
     8: ['Payment Mode', 'Credit Card', 'Debit Card', 'UPI(Gpay)', 'Net Banking', 'Cash', 'Director / Founder Paid'],
     9: ['Status', 'Paid', 'Received', 'Pending', 'To Receive', 'Approved'],
     10: ['GST Rate', '0%', '5%', '12%', '18%', '28%'],
@@ -128,18 +135,32 @@ function makeEnv(opts = {}) {
 
   const sheets = { Transactions: tx, App_Summary: summary, 'Settings_&_Lists': settings };
   const props = { APP_PIN: opts.pin === undefined ? '2468' : opts.pin };
+  const mails = [];
+  const clock = { now: opts.now || new Date('2026-12-02T09:30:00Z') };
   const cache = {};
   const files = [];
   const folders = {};
 
   const ctx = {
     console,
-    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: (n) => sheets[n] || null }), flush() {} },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null }) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: (n) => sheets[n] || null, insertSheet: (n) => (sheets[n] = new FakeSheet(n, 600, 30)) }), flush() {} },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) },
+    Session: { getScriptTimeZone: () => 'UTC' },
+    MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
     CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: (k) => { delete cache[k]; } }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s) => ({ body: s, setMimeType() { return this; } }) },
-    Utilities: { base64Decode: (s) => Array.from(Buffer.from(s, 'base64')), newBlob: (bytes, type, name) => ({ bytes, type, name }) },
+    Utilities: {
+      base64Decode: (s) => Array.from(Buffer.from(s, 'base64')),
+      base64EncodeWebSafe: (x) => Buffer.from(typeof x === 'string' ? x : Uint8Array.from(x.map((b) => b & 0xff))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+      base64DecodeWebSafe: (s) => Array.from(Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64')),
+      newBlob: (bytes, type, name) => ({ bytes, type, name, getDataAsString: () => Buffer.from(Uint8Array.from(bytes.map((b) => b & 0xff))).toString('utf8') }),
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      computeDigest: (alg, str) => Array.from(require('crypto').createHash('sha256').update(str, 'utf8').digest()).map((b) => (b > 127 ? b - 256 : b)),
+      computeHmacSha256Signature: (str, key) => Array.from(require('crypto').createHmac('sha256', key).update(str, 'utf8').digest()).map((b) => (b > 127 ? b - 256 : b)),
+      getUuid: () => require('crypto').randomUUID(),
+      formatDate: (d, tz, fmt) => clock.now.toISOString().slice(0, 16).replace('T', ' '),
+    },
     DriveApp: {
       getFolderById: (id) => ({
         getName: () => 'Receipts',
@@ -153,7 +174,7 @@ function makeEnv(opts = {}) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8'), ctx);
 
   return {
-    ctx, sheets, files, folders, cache,
+    ctx, sheets, files, folders, cache, props, mails, clock,
     post(body) { return JSON.parse(ctx.doPost({ postData: { contents: typeof body === 'string' ? body : JSON.stringify(body) } }).body); },
   };
 }
